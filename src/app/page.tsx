@@ -195,11 +195,11 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
-      <header className="mb-8 text-center">
+      <header className="mb-8 flex justify-center">
         <img
           src="/logo.jpg"
           alt="Patch Lookup"
-          className="mx-auto h-24 w-auto rounded-xl object-contain sm:h-28"
+          className="w-full max-h-48 rounded-2xl object-contain sm:max-h-56"
         />
       </header>
 
