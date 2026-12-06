@@ -230,24 +230,7 @@ export function extractPatchTuesdaySummary(
       const descVal = (rem.Description as { Value?: string } | undefined)?.Value;
       const urlVal = typeof rem.URL === "string" ? rem.URL : undefined;
       const kbId = extractKbId(descVal) || extractKbId(urlVal);
-      if (!kbId) {
-        const descText = descVal ? stripHtml(descVal) : "";
-        const fixedText = urlVal ? `${descText ? `${descText} ` : ""}${urlVal}`.trim() : descText || null;
-        if (descText || urlVal) {
-          const pIds = (rem.ProductID as string[] | undefined) ?? [];
-          const targets = pIds.length > 0 ? pIds.map((pid) => productMap.get(pid) ?? pid) : ["Microsoft Product"];
-          for (const productName of targets.slice(0, 10)) {
-            advisoryMappings.push({
-              cveId,
-              advisoryId: `MSRC-${cveId}`,
-              ecosystem: productName,
-              packageName: descText || "Vendor Remediation",
-              fixedVersion: fixedText,
-            });
-          }
-        }
-        continue;
-      }
+      if (!kbId) continue;
       let set = kbCveMap.get(kbId);
       if (!set) {
         set = new Set<string>();

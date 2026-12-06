@@ -369,7 +369,7 @@ async function buildAdvisorySummaryForStep1(
   rawDescription: string,
   severity: string,
   isKev: boolean
-): Promise<{ advisorySummary: string; summaryPoints: string[] }> {
+): Promise<{ advisorySummary: string; summaryPoints: string[]; step2Instruction: string }> {
   const excerpt = advisoryUrl.includes("catalog.update.microsoft.com")
     ? null
     : await fetchAdvisoryExcerpt(advisoryUrl);
@@ -573,6 +573,18 @@ async function buildAdvisoryCard(advisoryId: string, osFilter: string): Promise<
     deterministicSummary
   );
 
+  const advTopSeverity = highestSeverity(cveSummaries.map((c) => c.severity));
+  const advStep1Details = await buildAdvisorySummaryForStep1(
+    platform,
+    adv.advisory_id,
+    adv.url,
+    targets,
+    null,
+    adv.title,
+    advTopSeverity,
+    kevCount > 0
+  );
+
   const sysadmin =
     platform === "linux"
       ? buildLinuxSysadminSnippets(targets, adv.advisory_id)
@@ -585,18 +597,6 @@ async function buildAdvisoryCard(advisoryId: string, osFilter: string): Promise<
             advStep1Details.step2Instruction,
             targets
           );
-
-  const advTopSeverity = highestSeverity(cveSummaries.map((c) => c.severity));
-  const advStep1Details = await buildAdvisorySummaryForStep1(
-    platform,
-    adv.advisory_id,
-    adv.url,
-    targets,
-    null,
-    adv.title,
-    advTopSeverity,
-    kevCount > 0
-  );
 
   return {
     query: adv.advisory_id,
