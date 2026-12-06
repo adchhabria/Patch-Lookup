@@ -758,8 +758,11 @@ export default function HomePage() {
                     >
                       <div>
                         <div className="text-xs font-semibold text-white">{m.label}</div>
-                        <div className="mt-0.5 text-[11px] text-slate-400">
-                          {m.totalFlaws.toLocaleString()} flaws
+                        <div className="mt-0.5 text-[11px] text-slate-300">
+                          {m.totalFlaws.toLocaleString()} Vulnerabilities
+                        </div>
+                        <div className="text-[11px] text-orange-300/90">
+                          {m.criticalCount.toLocaleString()} Critical Vulnerabilities
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -783,8 +786,8 @@ export default function HomePage() {
                     {isOpen && (
                       <div className="space-y-2 border-t border-slate-800/80 px-3 pb-3 pt-2 text-[11px]">
                         <div className="flex justify-between text-slate-400">
-                          <span>Critical severity:</span>
-                          <span className="font-semibold text-orange-300">{m.criticalCount}</span>
+                          <span>Data source:</span>
+                          <span className="font-medium text-slate-200">{m.sourceLabel || "MSRC"}</span>
                         </div>
                         {m.topKbId && (
                           <div className="flex items-center justify-between text-slate-400">

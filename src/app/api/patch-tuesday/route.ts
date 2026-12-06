@@ -24,8 +24,9 @@ export async function GET() {
       critical_count: number;
       top_kb_id: string | null;
       zero_day_cves_json: string;
+      source_label: string | null;
     }>(
-      `SELECT bulletin_id, label, release_date, total_flaws, zero_days, critical_count, top_kb_id, zero_day_cves_json
+      `SELECT bulletin_id, label, release_date, total_flaws, zero_days, critical_count, top_kb_id, zero_day_cves_json, source_label
        FROM patch_tuesday_history`
     );
 
@@ -41,6 +42,7 @@ export async function GET() {
         criticalCount: Number(r.critical_count),
         topKbId: r.top_kb_id,
         zeroDayCves: JSON.parse(r.zero_day_cves_json || "[]") as string[],
+        sourceLabel: r.source_label ?? "MSRC",
       }));
 
     return NextResponse.json({ history });

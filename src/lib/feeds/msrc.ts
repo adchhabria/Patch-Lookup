@@ -1,4 +1,5 @@
 import { execute, executeBatch, queryOne } from "../db.ts";
+import { fetchBlogPatchTuesdayStats } from "./patchTuesdayBlogs.ts";
 import type { PatchTuesdaySummary } from "../types.ts";
 
 export interface ParsedMsrcData {
@@ -218,12 +219,18 @@ export function extractPatchTuesdaySummary(
     );
     if (isExploited) zeroDayCves.push(cveId);
 
+    const hasSeverityThreat = threats.some((t) => t.Type === 3);
+    const isCriticalThreat = threats.some(
+      (t) => t.Type === 3 && /\bcritical\b/i.test(t.Description?.Value ?? "")
+    );
     const scores = (v.CVSSScoreSets as Array<{ BaseScore?: number }> | undefined) ?? [];
     const maxScore = scores.reduce<number | null>(
       (acc, s) => (typeof s.BaseScore === "number" && (acc === null || s.BaseScore > acc) ? s.BaseScore : acc),
       null
     );
-    if (maxScore !== null && maxScore >= 9.0) criticalCount++;
+    if (isCriticalThreat || (!hasSeverityThreat && maxScore !== null && maxScore >= 9.0)) {
+      criticalCount++;
+    }
 
     const rems = (v.Remediations as Array<Record<string, unknown>> | undefined) ?? [];
     for (const rem of rems) {
@@ -258,13 +265,14 @@ export function extractPatchTuesdaySummary(
     criticalCount,
     topKbId,
     zeroDayCves: zeroDayCves.slice(0, 25),
+    sourceLabel: "MSRC",
   };
 }
 
 async function upsertPatchTuesdaySummary(summary: PatchTuesdaySummary, now: string): Promise<void> {
   await execute(
-    `INSERT INTO patch_tuesday_history (bulletin_id, label, release_date, total_flaws, zero_days, critical_count, top_kb_id, zero_day_cves_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO patch_tuesday_history (bulletin_id, label, release_date, total_flaws, zero_days, critical_count, top_kb_id, zero_day_cves_json, source_label, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(bulletin_id) DO UPDATE SET
        label = excluded.label,
        release_date = excluded.release_date,
@@ -273,6 +281,7 @@ async function upsertPatchTuesdaySummary(summary: PatchTuesdaySummary, now: stri
        critical_count = excluded.critical_count,
        top_kb_id = excluded.top_kb_id,
        zero_day_cves_json = excluded.zero_day_cves_json,
+       source_label = excluded.source_label,
        updated_at = excluded.updated_at`,
     [
       summary.bulletinId,
@@ -283,15 +292,19 @@ async function upsertPatchTuesdaySummary(summary: PatchTuesdaySummary, now: stri
       summary.criticalCount,
       summary.topKbId,
       JSON.stringify(summary.zeroDayCves),
+      summary.sourceLabel ?? "MSRC",
       now,
     ]
   );
 }
 
 export async function syncMsrcRecentUpdates(months = 2): Promise<{ bulletins: number; historyMonths: number; cves: number; kbs: number; mappings: number }> {
-  const updatesRes = await fetch("https://api.msrc.microsoft.com/cvrf/v3.0/updates", {
-    headers: { Accept: "application/json" },
-  });
+  const [updatesRes, blogStats] = await Promise.all([
+    fetch("https://api.msrc.microsoft.com/cvrf/v3.0/updates", {
+      headers: { Accept: "application/json" },
+    }),
+    fetchBlogPatchTuesdayStats(),
+  ]);
   if (!updatesRes.ok) {
     throw new Error(`MSRC updates API failed: ${updatesRes.status}`);
   }
@@ -308,12 +321,27 @@ export async function syncMsrcRecentUpdates(months = 2): Promise<{ bulletins: nu
 
   for (const update of last12) {
     const isRecent = recentSet.has(update.ID);
+    const label = formatBulletinLabel(update.ID);
+    const blog = blogStats.get(label);
+
     if (!isRecent) {
       const existing = await queryOne<{ release_date: string | null }>(
         "SELECT release_date FROM patch_tuesday_history WHERE bulletin_id = ?",
         [update.ID]
       );
       if (existing && existing.release_date === (update.CurrentReleaseDate ?? null)) {
+        if (blog) {
+          await execute(
+            `UPDATE patch_tuesday_history
+             SET total_flaws = COALESCE(?, total_flaws),
+                 critical_count = COALESCE(?, critical_count),
+                 zero_days = COALESCE(?, zero_days),
+                 source_label = ?,
+                 updated_at = ?
+             WHERE bulletin_id = ?`,
+            [blog.totalVulnerabilities, blog.criticalCount, blog.zeroDays, blog.sourceLabel, now, update.ID]
+          );
+        }
         historyMonths++;
         continue;
       }
@@ -326,6 +354,12 @@ export async function syncMsrcRecentUpdates(months = 2): Promise<{ bulletins: nu
     const doc = (await docRes.json()) as Record<string, unknown>;
 
     const summary = extractPatchTuesdaySummary(doc, update.ID, update.CurrentReleaseDate ?? null);
+    if (blog) {
+      if (blog.totalVulnerabilities !== null) summary.totalFlaws = blog.totalVulnerabilities;
+      if (blog.criticalCount !== null) summary.criticalCount = blog.criticalCount;
+      if (blog.zeroDays !== null) summary.zeroDays = blog.zeroDays;
+      summary.sourceLabel = blog.sourceLabel;
+    }
     await upsertPatchTuesdaySummary(summary, now);
     historyMonths++;
 

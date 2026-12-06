@@ -68,6 +68,7 @@ const SCHEMA_STATEMENTS = [
     critical_count INTEGER NOT NULL DEFAULT 0,
     top_kb_id TEXT,
     zero_day_cves_json TEXT NOT NULL DEFAULT '[]',
+    source_label TEXT DEFAULT 'MSRC',
     updated_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_cve_kb_map_kb ON cve_kb_map(kb_id)`,
@@ -127,6 +128,7 @@ export async function ensureSchema(): Promise<void> {
       for (const col of CVE_MIGRATION_COLUMNS) {
         await pool.query(`ALTER TABLE cves ADD COLUMN IF NOT EXISTS ${col.name} ${col.type}`);
       }
+      await pool.query(`ALTER TABLE patch_tuesday_history ADD COLUMN IF NOT EXISTS source_label TEXT DEFAULT 'MSRC'`);
     } else {
       const db = getSqliteDb();
       for (const stmt of SCHEMA_STATEMENTS) {
@@ -139,6 +141,12 @@ export async function ensureSchema(): Promise<void> {
         if (!existingCols.has(col.name)) {
           db.exec(`ALTER TABLE cves ADD COLUMN ${col.name} ${col.type}`);
         }
+      }
+      const ptCols = new Set(
+        (db.prepare("PRAGMA table_info(patch_tuesday_history)").all() as Array<{ name: string }>).map((c) => c.name)
+      );
+      if (!ptCols.has("source_label")) {
+        db.exec(`ALTER TABLE patch_tuesday_history ADD COLUMN source_label TEXT DEFAULT 'MSRC'`);
       }
     }
   })();

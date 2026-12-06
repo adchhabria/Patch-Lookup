@@ -6,6 +6,7 @@ import path from "node:path";
 import { execute, resetDbForTests } from "../src/lib/db.ts";
 import { isSafeAdvisoryUrl } from "../src/lib/feeds/advisoryExcerpt.ts";
 import { parseNvdCvePayload, parseOsvPayload } from "../src/lib/feeds/enrich.ts";
+import { parsePatchTuesdayHeadlineStats } from "../src/lib/feeds/patchTuesdayBlogs.ts";
 import { extractPatchTuesdaySummary, parseMsrcCvrfDocument } from "../src/lib/feeds/msrc.ts";
 import { lookupBatch, lookupRemediation, parseLookupQuery } from "../src/lib/remediate.ts";
 
@@ -270,5 +271,18 @@ describe("Patch Lookup core engine", () => {
       /Microsoft 365 Apps for Enterprise for 32-bit Systems > Download Security Update.*aka\.ms\/OfficeSecurityReleases/
     );
     assert.match(card.sysadmin.installCommand, /OfficeC2RClient\.exe/);
+  });
+
+  it("parses Patch Tuesday vulnerability and critical counts from vendor blog headlines", () => {
+    const parsed = parsePatchTuesdayHeadlineStats(
+      "November 2026 Patch Tuesday: Microsoft fixes 1,252 vulnerabilities, including 68 critical vulnerabilities and 3 zero-days.",
+      "Qualys"
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.label, "November 2026");
+    assert.equal(parsed.totalVulnerabilities, 1252);
+    assert.equal(parsed.criticalCount, 68);
+    assert.equal(parsed.zeroDays, 3);
+    assert.equal(parsed.sourceLabel, "Qualys");
   });
 });

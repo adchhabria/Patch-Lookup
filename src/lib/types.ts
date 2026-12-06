@@ -99,6 +99,7 @@ export interface PatchTuesdaySummary {
   criticalCount: number;
   topKbId: string | null;
   zeroDayCves: string[];
+  sourceLabel?: string;
 }
 
 export interface RemediationCard {
