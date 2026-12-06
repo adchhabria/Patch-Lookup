@@ -88,6 +88,17 @@ export interface MappedKbSummary {
   totalCvesResolved: number;
 }
 
+export interface PatchTuesdaySummary {
+  bulletinId: string;
+  label: string;
+  releaseDate: string | null;
+  totalFlaws: number;
+  zeroDays: number;
+  criticalCount: number;
+  topKbId: string | null;
+  zeroDayCves: string[];
+}
+
 export interface RemediationCard {
   query: string;
   lookupType: LookupType;

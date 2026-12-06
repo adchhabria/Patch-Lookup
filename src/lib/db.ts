@@ -59,6 +59,17 @@ const SCHEMA_STATEMENTS = [
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS patch_tuesday_history (
+    bulletin_id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    release_date TEXT,
+    total_flaws INTEGER NOT NULL DEFAULT 0,
+    zero_days INTEGER NOT NULL DEFAULT 0,
+    critical_count INTEGER NOT NULL DEFAULT 0,
+    top_kb_id TEXT,
+    zero_day_cves_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_cve_kb_map_kb ON cve_kb_map(kb_id)`,
   `CREATE INDEX IF NOT EXISTS idx_cve_kb_map_cve ON cve_kb_map(cve_id)`,
   `CREATE INDEX IF NOT EXISTS idx_cve_kb_map_os ON cve_kb_map(os_family)`,

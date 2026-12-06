@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execute, resetDbForTests } from "../src/lib/db.ts";
 import { parseNvdCvePayload, parseOsvPayload } from "../src/lib/feeds/enrich.ts";
-import { parseMsrcCvrfDocument } from "../src/lib/feeds/msrc.ts";
+import { extractPatchTuesdaySummary, parseMsrcCvrfDocument } from "../src/lib/feeds/msrc.ts";
 import { lookupBatch, lookupRemediation, parseLookupQuery } from "../src/lib/remediate.ts";
 
 const tmpDb = path.join(os.tmpdir(), `patch-lookup-test-${Date.now()}.db`);
@@ -182,5 +182,32 @@ describe("Patch Lookup core engine", () => {
     const batch = await lookupBatch(["CVE-2024-6387", "CVE-2024-3400"]);
     assert.equal(batch.length, 2);
     assert.equal(batch[0]?.query, "CVE-2024-3400"); // KEV + CVSS 10.0 sorted first
+  });
+
+  it("extracts Patch Tuesday monthly summary with zero-days and top KB", () => {
+    const doc = {
+      Vulnerability: [
+        {
+          CVE: "CVE-2026-1001",
+          CVSSScoreSets: [{ BaseScore: 9.8 }],
+          Threats: [{ Type: 1, Description: { Value: "Publicly Disclosed:Yes;Exploited:Yes" } }],
+          Remediations: [{ Description: { Value: "5125484" } }],
+        },
+        {
+          CVE: "CVE-2026-1002",
+          CVSSScoreSets: [{ BaseScore: 7.5 }],
+          Threats: [{ Type: 1, Description: { Value: "Publicly Disclosed:No;Exploited:No" } }],
+          Remediations: [{ Description: { Value: "5125484" } }],
+        },
+      ],
+    };
+
+    const summary = extractPatchTuesdaySummary(doc, "2026-Nov", "2026-11-10T08:00:00Z");
+    assert.equal(summary.label, "November 2026");
+    assert.equal(summary.totalFlaws, 2);
+    assert.equal(summary.zeroDays, 1);
+    assert.equal(summary.criticalCount, 1);
+    assert.equal(summary.topKbId, "KB5125484");
+    assert.deepEqual(summary.zeroDayCves, ["CVE-2026-1001"]);
   });
 });

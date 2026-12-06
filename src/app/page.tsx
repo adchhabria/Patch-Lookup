@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -13,7 +14,7 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import type { PlatformType, RemediationCard } from "@/lib/types";
+import type { PatchTuesdaySummary, PlatformType, RemediationCard } from "@/lib/types";
 
 const OS_OPTIONS = ["all", "Windows 11", "Windows 10", "Windows Server"];
 
@@ -49,12 +50,26 @@ export default function HomePage() {
     topKbs: Array<{ id: string; cveCount: number }>;
     topKevs: Array<{ id: string; title: string }>;
   }>({ topKbs: [], topKevs: [] });
+  const [ptHistory, setPtHistory] = useState<PatchTuesdaySummary[]>([]);
+  const [expandedMonth, setExpandedMonth] = useState<string | null>(null);
 
   useEffect(() => {
     fetch("/api/trending")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setTrending(data);
+      })
+      .catch(() => {});
+
+    fetch("/api/patch-tuesday")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.history) {
+          setPtHistory(data.history);
+          if (data.history[0]?.bulletinId) {
+            setExpandedMonth(data.history[0].bulletinId);
+          }
+        }
       })
       .catch(() => {});
   }, []);
@@ -136,7 +151,7 @@ export default function HomePage() {
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-10 sm:py-14">
+    <main className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
       <header className="mb-8 text-center">
         <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
           <ShieldCheck className="h-3.5 w-3.5" />
@@ -149,6 +164,9 @@ export default function HomePage() {
           Enter any CVE, Microsoft KB, Linux advisory (USN/DSA/RHSA), or network PSIRT—or paste scanner findings.
         </p>
       </header>
+
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_320px]">
+        <div className="min-w-0">
 
       {/* Search & Mode Bar */}
       <section className="rounded-2xl border border-slate-800 bg-[#121826] p-4 shadow-xl sm:p-6">
@@ -607,6 +625,106 @@ export default function HomePage() {
           )}
         </article>
       )}
+        </div>
+
+        {/* 12-Month Patch Tuesday History Sidebar */}
+        <aside className="rounded-2xl border border-slate-800 bg-[#121826] p-4 shadow-xl">
+          <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Calendar className="h-4 w-4 text-emerald-400" />
+              Patch Tuesday History
+            </div>
+            <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
+              Last 12M
+            </span>
+          </div>
+
+          {ptHistory.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              Run <code className="text-slate-300">/api/sync</code> to load the 12-month Microsoft Patch Tuesday history.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {ptHistory.map((m) => {
+                const isOpen = expandedMonth === m.bulletinId;
+                return (
+                  <div
+                    key={m.bulletinId}
+                    className="rounded-xl border border-slate-800/90 bg-[#0b0f17] transition hover:border-slate-700"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setExpandedMonth(isOpen ? null : m.bulletinId)}
+                      className="flex w-full items-center justify-between p-3 text-left"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-white">{m.label}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-400">
+                          {m.totalFlaws.toLocaleString()} flaws
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            m.zeroDays > 0
+                              ? "border border-red-500/40 bg-red-500/15 text-red-300"
+                              : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {m.zeroDays} {m.zeroDays === 1 ? "zero-day" : "zero-days"}
+                        </span>
+                        {isOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isOpen && (
+                      <div className="space-y-2 border-t border-slate-800/80 px-3 pb-3 pt-2 text-[11px]">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Critical severity:</span>
+                          <span className="font-semibold text-orange-300">{m.criticalCount}</span>
+                        </div>
+                        {m.topKbId && (
+                          <div className="flex items-center justify-between text-slate-400">
+                            <span>Top rollup:</span>
+                            <button
+                              type="button"
+                              onClick={() => runLookup(m.topKbId!)}
+                              className="font-mono text-emerald-400 hover:underline"
+                            >
+                              {m.topKbId}
+                            </button>
+                          </div>
+                        )}
+                        {m.zeroDayCves.length > 0 && (
+                          <div>
+                            <div className="mb-1 text-slate-400">Zero-day CVEs:</div>
+                            <div className="flex flex-wrap gap-1">
+                              {m.zeroDayCves.slice(0, 8).map((cve) => (
+                                <button
+                                  key={cve}
+                                  type="button"
+                                  onClick={() => runLookup(cve)}
+                                  className="rounded border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 font-mono text-[10px] text-red-300 hover:bg-red-500/20"
+                                >
+                                  {cve}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+      </div>
     </main>
   );
 }

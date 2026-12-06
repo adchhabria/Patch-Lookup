@@ -1,4 +1,5 @@
-import { execute } from "../db.ts";
+import { execute, queryOne } from "../db.ts";
+import type { PatchTuesdaySummary } from "../types.ts";
 
 export interface ParsedMsrcData {
   cves: Array<{
@@ -147,7 +148,122 @@ export function parseMsrcCvrfDocument(doc: Record<string, unknown>, releaseDate:
   return { cves, kbs: Array.from(kbMap.values()), mappings };
 }
 
-export async function syncMsrcRecentUpdates(months = 3): Promise<{ bulletins: number; cves: number; kbs: number; mappings: number }> {
+const MONTH_NAMES: Record<string, string> = {
+  Jan: "January",
+  Feb: "February",
+  Mar: "March",
+  Apr: "April",
+  May: "May",
+  Jun: "June",
+  Jul: "July",
+  Aug: "August",
+  Sep: "September",
+  Oct: "October",
+  Nov: "November",
+  Dec: "December",
+};
+
+export function formatBulletinLabel(bulletinId: string): string {
+  const match = bulletinId.match(/^(\d{4})-([A-Za-z]{3})$/);
+  if (!match) return bulletinId;
+  const [, year, abbr] = match;
+  return `${MONTH_NAMES[abbr] ?? abbr} ${year}`;
+}
+
+export function extractPatchTuesdaySummary(
+  doc: Record<string, unknown>,
+  bulletinId: string,
+  releaseDate: string | null
+): PatchTuesdaySummary {
+  const vulns = (doc.Vulnerability as Array<Record<string, unknown>> | undefined) ?? [];
+  const seenCves = new Set<string>();
+  const zeroDayCves: string[] = [];
+  let criticalCount = 0;
+  const kbCveMap = new Map<string, Set<string>>();
+
+  for (const v of vulns) {
+    const cveId = typeof v.CVE === "string" ? v.CVE.toUpperCase() : null;
+    if (!cveId || !cveId.startsWith("CVE-") || seenCves.has(cveId)) continue;
+    seenCves.add(cveId);
+
+    const threats =
+      (v.Threats as Array<{ Type?: number; Description?: { Value?: string } }> | undefined) ?? [];
+    const isExploited = threats.some(
+      (t) => t.Type === 1 && /exploited\s*:\s*yes/i.test(t.Description?.Value ?? "")
+    );
+    if (isExploited) zeroDayCves.push(cveId);
+
+    const scores = (v.CVSSScoreSets as Array<{ BaseScore?: number }> | undefined) ?? [];
+    const maxScore = scores.reduce<number | null>(
+      (acc, s) => (typeof s.BaseScore === "number" && (acc === null || s.BaseScore > acc) ? s.BaseScore : acc),
+      null
+    );
+    if (maxScore !== null && maxScore >= 9.0) criticalCount++;
+
+    const rems = (v.Remediations as Array<Record<string, unknown>> | undefined) ?? [];
+    for (const rem of rems) {
+      const descVal = (rem.Description as { Value?: string } | undefined)?.Value;
+      const urlVal = typeof rem.URL === "string" ? rem.URL : undefined;
+      const kbId = extractKbId(descVal) || extractKbId(urlVal);
+      if (!kbId) continue;
+      let set = kbCveMap.get(kbId);
+      if (!set) {
+        set = new Set<string>();
+        kbCveMap.set(kbId, set);
+      }
+      set.add(cveId);
+    }
+  }
+
+  let topKbId: string | null = null;
+  let topKbCount = 0;
+  for (const [kbId, cveSet] of kbCveMap.entries()) {
+    if (cveSet.size > topKbCount) {
+      topKbCount = cveSet.size;
+      topKbId = kbId;
+    }
+  }
+
+  return {
+    bulletinId,
+    label: formatBulletinLabel(bulletinId),
+    releaseDate,
+    totalFlaws: seenCves.size,
+    zeroDays: zeroDayCves.length,
+    criticalCount,
+    topKbId,
+    zeroDayCves: zeroDayCves.slice(0, 25),
+  };
+}
+
+async function upsertPatchTuesdaySummary(summary: PatchTuesdaySummary, now: string): Promise<void> {
+  await execute(
+    `INSERT INTO patch_tuesday_history (bulletin_id, label, release_date, total_flaws, zero_days, critical_count, top_kb_id, zero_day_cves_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(bulletin_id) DO UPDATE SET
+       label = excluded.label,
+       release_date = excluded.release_date,
+       total_flaws = excluded.total_flaws,
+       zero_days = excluded.zero_days,
+       critical_count = excluded.critical_count,
+       top_kb_id = excluded.top_kb_id,
+       zero_day_cves_json = excluded.zero_day_cves_json,
+       updated_at = excluded.updated_at`,
+    [
+      summary.bulletinId,
+      summary.label,
+      summary.releaseDate,
+      summary.totalFlaws,
+      summary.zeroDays,
+      summary.criticalCount,
+      summary.topKbId,
+      JSON.stringify(summary.zeroDayCves),
+      now,
+    ]
+  );
+}
+
+export async function syncMsrcRecentUpdates(months = 2): Promise<{ bulletins: number; historyMonths: number; cves: number; kbs: number; mappings: number }> {
   const updatesRes = await fetch("https://api.msrc.microsoft.com/cvrf/v3.0/updates", {
     headers: { Accept: "application/json" },
   });
@@ -155,21 +271,41 @@ export async function syncMsrcRecentUpdates(months = 3): Promise<{ bulletins: nu
     throw new Error(`MSRC updates API failed: ${updatesRes.status}`);
   }
   const updatesJson = (await updatesRes.json()) as { value?: Array<{ ID: string; CurrentReleaseDate?: string }> };
-  const recent = (updatesJson.value ?? [])
-    .filter((u) => /^\d{4}-[A-Za-z]{3}$/.test(u.ID))
-    .slice(-months);
+  const allMonthly = (updatesJson.value ?? []).filter((u) => /^\d{4}-[A-Za-z]{3}$/.test(u.ID));
+  const last12 = allMonthly.slice(-12);
+  const recentSet = new Set(last12.slice(-months).map((u) => u.ID));
 
   let totalCves = 0;
   let totalKbs = 0;
   let totalMappings = 0;
+  let historyMonths = 0;
   const now = new Date().toISOString();
 
-  for (const update of recent) {
+  for (const update of last12) {
+    const isRecent = recentSet.has(update.ID);
+    if (!isRecent) {
+      const existing = await queryOne<{ release_date: string | null }>(
+        "SELECT release_date FROM patch_tuesday_history WHERE bulletin_id = ?",
+        [update.ID]
+      );
+      if (existing && existing.release_date === (update.CurrentReleaseDate ?? null)) {
+        historyMonths++;
+        continue;
+      }
+    }
+
     const docRes = await fetch(`https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/${update.ID}`, {
       headers: { Accept: "application/json" },
     });
     if (!docRes.ok) continue;
     const doc = (await docRes.json()) as Record<string, unknown>;
+
+    const summary = extractPatchTuesdaySummary(doc, update.ID, update.CurrentReleaseDate ?? null);
+    await upsertPatchTuesdaySummary(summary, now);
+    historyMonths++;
+
+    if (!isRecent) continue;
+
     const parsed = parseMsrcCvrfDocument(doc, update.CurrentReleaseDate ?? null);
 
     for (const cve of parsed.cves) {
@@ -212,5 +348,5 @@ export async function syncMsrcRecentUpdates(months = 3): Promise<{ bulletins: nu
     totalMappings += parsed.mappings.length;
   }
 
-  return { bulletins: recent.length, cves: totalCves, kbs: totalKbs, mappings: totalMappings };
+  return { bulletins: recentSet.size, historyMonths, cves: totalCves, kbs: totalKbs, mappings: totalMappings };
 }
