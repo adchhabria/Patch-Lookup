@@ -6,11 +6,8 @@
   </p>
 
   <p>
-    <a href="https://patch-lookup.vercel.app"><strong>Live App (patch-lookup.vercel.app)</strong></a> •
-    <a href="#architecture">Architecture</a> •
-    <a href="#screenshots">Screenshots</a> •
-    <a href="#api-endpoints">API</a> •
-    <a href="#quick-start">Quick Start</a>
+    <a href="https://patch-lookup.vercel.app"><strong>Live App (patch-lookup.vercel.app)</strong></a> 
+    
   </p>
 </div>
 
@@ -30,16 +27,6 @@
 - **Simple Steps vs. Sysadmin Mode:** Toggle between plain-English 3-step instructions and copyable PowerShell (`Get-HotFix`, `OfficeC2RClient.exe`), `wusa.exe`, Intune, Linux package-manager, and network CLI snippets.
 - **12-Month Patch Tuesday History Sidebar:** Tracks monthly flaw counts, MSRC-confirmed zero-days (`Exploited:Yes`), critical counts, top rollup KBs, and clickable zero-day CVE chips, with a **Sync Now** button and daily Vercel Cron (`/api/sync`).
 - **Serverless-Ready Dual Storage & Caching:** Uses **Postgres** (`DATABASE_URL`) on Vercel and automatically falls back to Node.js built-in **`node:sqlite`** for zero-config local development. Generated remediation cards are cached by `ID + OS_Filter` for instant repeat lookups at \$0 LLM cost.
-
----
-
-## Screenshots
-
-### Search-First UI & 12-Month Patch Tuesday History
-![Patch Lookup Homepage and 12-Month Patch Tuesday History](docs/screenshots/home-overview.png)
-
-### Guardrailed 3-Step Quick Fix, Vendor Advisory Summary & Sysadmin Mode
-![Remediation Card with Vendor Advisory Summary and Sysadmin Snippets](docs/screenshots/remediation-card.png)
 
 ---
 
@@ -80,32 +67,3 @@ flowchart LR
 | `/api/sync` | `GET` / `POST` | Sync MSRC CVRF v3.0 + CISA KEV (protected by `CRON_SECRET`) |
 
 ---
-
-## Quick Start
-
-### 1. Local Development (Zero-Config SQLite)
-
-```bash
-git clone https://github.com/adchhabria/Patch-Lookup.git
-cd Patch-Lookup
-npm install
-cp .env.example .env.local   # Optional: add GEMINI_API_KEY
-npm run sync                 # Ingests CISA KEV + MSRC 12-month history into patch-lookup.db
-npm test                     # Runs unit & integration tests (node --test)
-npm run dev                  # Starts http://localhost:3000
-```
-
-### 2. Environment Variables (`.env.local` / Vercel)
-
-| Variable | Required | Description |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | Production (Vercel) | Postgres connection string (Neon, Supabase, or Vercel Postgres). Leave unset locally to use `node:sqlite`. |
-| `GEMINI_API_KEY` | Optional | Google Gemini API key (`gemini-2.5-flash`) for plain-English summaries. Falls back to deterministic templates if unset. |
-| `CRON_SECRET` | Production | Bearer token protecting `/api/sync` for Vercel Cron (`vercel.json` runs daily at `06:00 UTC`) and the UI **Sync Now** button. |
-
-### 3. Tech Stack
-
-- **Framework:** Next.js 16 (App Router, TypeScript, Tailwind CSS v4)
-- **Database:** PostgreSQL (`pg`) in serverless production + Node.js `node:sqlite` locally
-- **Data Feeds:** MSRC CVRF v3.0, CISA KEV, NVD API 2.0, OSV.dev, FIRST EPSS
-- **AI Simplification:** Google Gemini API (`gemini-2.5-flash`) strictly guardrailed on verified JSON
