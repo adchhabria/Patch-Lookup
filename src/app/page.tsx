@@ -196,12 +196,11 @@ export default function HomePage() {
   return (
     <main className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
       <header className="mb-8 text-center">
-        <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-          Patch Lookup
-        </h1>
-        <p className="mt-2 text-sm text-slate-400 sm:text-base">
-          Enter any CVE, Microsoft KB, Linux advisory (USN/DSA/RHSA), or network PSIRT—or paste scanner findings.
-        </p>
+        <img
+          src="/logo.jpg"
+          alt="Patch Lookup"
+          className="mx-auto h-24 w-auto rounded-xl object-contain sm:h-28"
+        />
       </header>
 
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_320px]">
@@ -209,6 +208,9 @@ export default function HomePage() {
 
       {/* Search & Mode Bar */}
       <section className="rounded-2xl border border-slate-800 bg-[#121826] p-4 shadow-xl sm:p-6">
+        <p className="mb-3 text-xs text-slate-400 sm:text-sm">
+          Enter any CVE, Microsoft KB, Linux advisory (USN/DSA/RHSA), or network PSIRT—or paste scanner findings.
+        </p>
         <div className="mb-4 flex gap-2">
           <button
             type="button"
