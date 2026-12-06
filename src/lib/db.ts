@@ -178,6 +178,47 @@ export async function execute(sql: string, params: SqlParam[] = []): Promise<voi
   db.prepare(sql).run(...params);
 }
 
+/**
+ * Executes a multi-row INSERT/UPSERT in chunks to avoid per-row round-trips on Postgres/SQLite.
+ */
+export async function executeBatch(
+  sqlPrefix: string,
+  rows: SqlParam[][],
+  sqlSuffix = "",
+  chunkSize = 400
+): Promise<void> {
+  if (rows.length === 0) return;
+  await ensureSchema();
+  const cols = rows[0].length;
+  const rowPlaceholder = `(${Array(cols).fill("?").join(", ")})`;
+
+  if (process.env.DATABASE_URL) {
+    const pool = await getPgPool();
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const chunk = rows.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => rowPlaceholder).join(", ");
+      const flatParams = chunk.flat();
+      await pool.query(toPgSql(`${sqlPrefix} ${placeholders} ${sqlSuffix}`), flatParams);
+    }
+    return;
+  }
+
+  const db = getSqliteDb();
+  db.exec("BEGIN");
+  try {
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const chunk = rows.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => rowPlaceholder).join(", ");
+      const flatParams = chunk.flat();
+      db.prepare(`${sqlPrefix} ${placeholders} ${sqlSuffix}`).run(...flatParams);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 /** Reset cached connections/schema state (used by tests with custom SQLITE_DB_PATH). */
 export function resetDbForTests(): void {
   if (sqliteDb) {

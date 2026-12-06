@@ -1,4 +1,4 @@
-import { execute } from "../db.ts";
+import { executeBatch } from "../db.ts";
 import { classifyPlatform } from "./classify.ts";
 
 interface KevEntry {
@@ -23,8 +23,9 @@ export async function syncCisaKev(): Promise<{ count: number }> {
   const entries = data.vulnerabilities ?? [];
   const now = new Date().toISOString();
 
-  // ponytail: capped at 500 newest KEVs per sync to stay under serverless 10s-30s execution budgets; increase or paginate for full historical KEV archive.
+  // ponytail: capped at 500 newest KEVs per sync to stay under serverless execution budgets; increase or paginate for full historical KEV archive.
   const recentEntries = entries.slice(-500);
+  const byId = new Map<string, (string | number | null)[]>();
 
   for (const item of recentEntries) {
     const cveId = item.cveID?.toUpperCase();
@@ -36,20 +37,21 @@ export async function syncCisaKev(): Promise<{ count: number }> {
     const desc = item.shortDescription || title;
     const reqAction = item.requiredAction?.trim() || null;
 
-    await execute(
-      `INSERT INTO cves (cve_id, title, description, severity, is_kev, kev_due_date, vendor, product, platform_type, required_action, source, updated_at)
-       VALUES (?, ?, ?, 'HIGH', 1, ?, ?, ?, ?, ?, 'cisa-kev', ?)
-       ON CONFLICT(cve_id) DO UPDATE SET
-         is_kev = 1,
-         kev_due_date = COALESCE(excluded.kev_due_date, cves.kev_due_date),
-         vendor = COALESCE(excluded.vendor, cves.vendor),
-         product = COALESCE(excluded.product, cves.product),
-         platform_type = COALESCE(excluded.platform_type, cves.platform_type),
-         required_action = COALESCE(excluded.required_action, cves.required_action),
-         updated_at = excluded.updated_at`,
-      [cveId, title, desc, item.dueDate ?? null, vendor, product, platform, reqAction, now]
-    );
+    byId.set(cveId, [cveId, title, desc, item.dueDate ?? null, vendor, product, platform, reqAction, now]);
   }
 
-  return { count: recentEntries.length };
+  await executeBatch(
+    `INSERT INTO cves (cve_id, title, description, severity, is_kev, kev_due_date, vendor, product, platform_type, required_action, source, updated_at) VALUES`,
+    Array.from(byId.values()).map((r) => [r[0], r[1], r[2], "HIGH", 1, r[3], r[4], r[5], r[6], r[7], "cisa-kev", r[8]]),
+    `ON CONFLICT(cve_id) DO UPDATE SET
+       is_kev = 1,
+       kev_due_date = COALESCE(excluded.kev_due_date, cves.kev_due_date),
+       vendor = COALESCE(excluded.vendor, cves.vendor),
+       product = COALESCE(excluded.product, cves.product),
+       platform_type = COALESCE(excluded.platform_type, cves.platform_type),
+       required_action = COALESCE(excluded.required_action, cves.required_action),
+       updated_at = excluded.updated_at`
+  );
+
+  return { count: byId.size };
 }

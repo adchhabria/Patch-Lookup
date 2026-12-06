@@ -10,6 +10,7 @@ import {
   Copy,
   ExternalLink,
   ListChecks,
+  RefreshCw,
   Search,
   ShieldCheck,
   Terminal,
@@ -52,8 +53,12 @@ export default function HomePage() {
   }>({ topKbs: [], topKevs: [] });
   const [ptHistory, setPtHistory] = useState<PatchTuesdaySummary[]>([]);
   const [expandedMonth, setExpandedMonth] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [showSecretPrompt, setShowSecretPrompt] = useState(false);
+  const [cronSecretInput, setCronSecretInput] = useState("");
 
-  useEffect(() => {
+  function loadSidebarAndTrending() {
     fetch("/api/trending")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -67,12 +72,51 @@ export default function HomePage() {
         if (data?.history) {
           setPtHistory(data.history);
           if (data.history[0]?.bulletinId) {
-            setExpandedMonth(data.history[0].bulletinId);
+            setExpandedMonth((prev) => prev ?? data.history[0].bulletinId);
           }
         }
       })
       .catch(() => {});
+  }
+
+  useEffect(() => {
+    loadSidebarAndTrending();
   }, []);
+
+  async function runManualSync(providedSecret?: string) {
+    const secret =
+      providedSecret ??
+      (typeof window !== "undefined" ? window.sessionStorage.getItem("patch_lookup_cron_secret") || "" : "");
+    setSyncing(true);
+    setSyncStatus(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (secret) headers.Authorization = `Bearer ${secret}`;
+      const res = await fetch("/api/sync", { method: "POST", headers });
+      const data = await res.json();
+      if (res.status === 401) {
+        setShowSecretPrompt(true);
+        setSyncStatus("Enter your CRON_SECRET to authorize manual sync.");
+        return;
+      }
+      if (!res.ok || !data.ok) {
+        setSyncStatus(data.error || "Sync failed.");
+        return;
+      }
+      if (secret && typeof window !== "undefined") {
+        window.sessionStorage.setItem("patch_lookup_cron_secret", secret);
+      }
+      setShowSecretPrompt(false);
+      setSyncStatus(
+        `Synced ${data.msrc?.historyMonths ?? 12}M history, ${data.msrc?.cves ?? 0} CVEs & ${data.kev?.count ?? 0} KEVs.`
+      );
+      loadSidebarAndTrending();
+    } catch {
+      setSyncStatus("Network error while syncing.");
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function runLookup(targetQuery: string, targetOs = osFilter) {
     const trimmed = targetQuery.trim();
@@ -634,10 +678,48 @@ export default function HomePage() {
               <Calendar className="h-4 w-4 text-emerald-400" />
               Patch Tuesday History
             </div>
-            <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
-              Last 12M
-            </span>
+            <button
+              type="button"
+              onClick={() => runManualSync()}
+              disabled={syncing}
+              title="Sync MSRC & CISA KEV feeds now"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3 w-3 ${syncing ? "animate-spin" : ""}`} />
+              {syncing ? "Syncing..." : "Sync Now"}
+            </button>
           </div>
+
+          {showSecretPrompt && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (cronSecretInput.trim()) runManualSync(cronSecretInput.trim());
+              }}
+              className="mb-3 space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5"
+            >
+              <input
+                type="password"
+                value={cronSecretInput}
+                onChange={(e) => setCronSecretInput(e.target.value)}
+                placeholder="Paste CRON_SECRET..."
+                className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={syncing}
+                className="w-full rounded-lg bg-emerald-500 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                Authorize & Sync
+              </button>
+            </form>
+          )}
+
+          {syncStatus && (
+            <div className="mb-3 rounded-lg border border-slate-800 bg-[#0b0f17] px-2.5 py-2 text-[11px] text-slate-300">
+              {syncStatus}
+            </div>
+          )}
 
           {ptHistory.length === 0 ? (
             <p className="text-xs text-slate-500">

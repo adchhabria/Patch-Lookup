@@ -1,4 +1,4 @@
-import { execute, queryOne } from "../db.ts";
+import { execute, executeBatch, queryOne } from "../db.ts";
 import type { PatchTuesdaySummary } from "../types.ts";
 
 export interface ParsedMsrcData {
@@ -308,40 +308,48 @@ export async function syncMsrcRecentUpdates(months = 2): Promise<{ bulletins: nu
 
     const parsed = parseMsrcCvrfDocument(doc, update.CurrentReleaseDate ?? null);
 
+    const cveById = new Map<string, (string | number | null)[]>();
     for (const cve of parsed.cves) {
-      await execute(
-        `INSERT INTO cves (cve_id, title, description, cvss_score, severity, source, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'msrc', ?)
-         ON CONFLICT(cve_id) DO UPDATE SET
-           title = excluded.title,
-           description = excluded.description,
-           cvss_score = COALESCE(excluded.cvss_score, cves.cvss_score),
-           severity = CASE WHEN excluded.severity != 'UNKNOWN' THEN excluded.severity ELSE cves.severity END,
-           updated_at = excluded.updated_at`,
-        [cve.cveId, cve.title, cve.description, cve.cvssScore, cve.severity, now]
-      );
+      cveById.set(cve.cveId, [cve.cveId, cve.title, cve.description, cve.cvssScore, cve.severity, "msrc", now]);
     }
+    await executeBatch(
+      `INSERT INTO cves (cve_id, title, description, cvss_score, severity, source, updated_at) VALUES`,
+      Array.from(cveById.values()),
+      `ON CONFLICT(cve_id) DO UPDATE SET
+         title = excluded.title,
+         description = excluded.description,
+         cvss_score = COALESCE(excluded.cvss_score, cves.cvss_score),
+         severity = CASE WHEN excluded.severity != 'UNKNOWN' THEN excluded.severity ELSE cves.severity END,
+         updated_at = excluded.updated_at`
+    );
 
+    const kbById = new Map<string, (string | number | null)[]>();
     for (const kb of parsed.kbs) {
-      await execute(
-        `INSERT INTO kbs (kb_id, title, catalog_url, release_date, reboot_required, is_superseded, superseded_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(kb_id) DO UPDATE SET
-           release_date = COALESCE(excluded.release_date, kbs.release_date),
-           superseded_by = COALESCE(excluded.superseded_by, kbs.superseded_by),
-           is_superseded = CASE WHEN COALESCE(excluded.superseded_by, kbs.superseded_by) IS NOT NULL THEN 1 ELSE 0 END`,
-        [kb.kbId, kb.title, kb.catalogUrl, kb.releaseDate, kb.rebootRequired, kb.supersededBy ? 1 : 0, kb.supersededBy]
-      );
+      kbById.set(kb.kbId, [
+        kb.kbId,
+        kb.title,
+        kb.catalogUrl,
+        kb.releaseDate,
+        kb.rebootRequired,
+        kb.supersededBy ? 1 : 0,
+        kb.supersededBy,
+      ]);
     }
+    await executeBatch(
+      `INSERT INTO kbs (kb_id, title, catalog_url, release_date, reboot_required, is_superseded, superseded_by) VALUES`,
+      Array.from(kbById.values()),
+      `ON CONFLICT(kb_id) DO UPDATE SET
+         release_date = COALESCE(excluded.release_date, kbs.release_date),
+         superseded_by = COALESCE(excluded.superseded_by, kbs.superseded_by),
+         is_superseded = CASE WHEN COALESCE(excluded.superseded_by, kbs.superseded_by) IS NOT NULL THEN 1 ELSE 0 END`
+    );
 
-    for (const m of parsed.mappings) {
-      await execute(
-        `INSERT INTO cve_kb_map (cve_id, kb_id, product_name, os_family)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(cve_id, kb_id, product_name) DO NOTHING`,
-        [m.cveId, m.kbId, m.productName, m.osFamily]
-      );
-    }
+    const mappingRows = parsed.mappings.map((m) => [m.cveId, m.kbId, m.productName, m.osFamily]);
+    await executeBatch(
+      `INSERT INTO cve_kb_map (cve_id, kb_id, product_name, os_family) VALUES`,
+      mappingRows,
+      `ON CONFLICT(cve_id, kb_id, product_name) DO NOTHING`
+    );
 
     totalCves += parsed.cves.length;
     totalKbs += parsed.kbs.length;
