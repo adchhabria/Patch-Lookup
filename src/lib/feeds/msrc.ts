@@ -23,6 +23,13 @@ export interface ParsedMsrcData {
     productName: string;
     osFamily: string;
   }>;
+  advisoryMappings: Array<{
+    cveId: string;
+    advisoryId: string;
+    ecosystem: string;
+    packageName: string;
+    fixedVersion: string | null;
+  }>;
 }
 
 export function normalizeOsFamily(productName: string): string {
@@ -69,6 +76,7 @@ export function parseMsrcCvrfDocument(doc: Record<string, unknown>, releaseDate:
   const cves: ParsedMsrcData["cves"] = [];
   const kbMap = new Map<string, ParsedMsrcData["kbs"][number]>();
   const mappings: ParsedMsrcData["mappings"] = [];
+  const advisoryMappings: ParsedMsrcData["advisoryMappings"] = [];
 
   const vulns = (doc.Vulnerability as Array<Record<string, unknown>> | undefined) ?? [];
   for (const v of vulns) {
@@ -103,7 +111,24 @@ export function parseMsrcCvrfDocument(doc: Record<string, unknown>, releaseDate:
       const descVal = (rem.Description as { Value?: string } | undefined)?.Value;
       const urlVal = typeof rem.URL === "string" ? rem.URL : undefined;
       const kbId = extractKbId(descVal) || extractKbId(urlVal);
-      if (!kbId) continue;
+      if (!kbId) {
+        const descText = descVal ? stripHtml(descVal) : "";
+        const fixedText = urlVal ? `${descText ? `${descText} ` : ""}${urlVal}`.trim() : descText || null;
+        if (descText || urlVal) {
+          const pIds = (rem.ProductID as string[] | undefined) ?? [];
+          const targets = pIds.length > 0 ? pIds.map((pid) => productMap.get(pid) ?? pid) : ["Microsoft Product"];
+          for (const productName of targets.slice(0, 10)) {
+            advisoryMappings.push({
+              cveId,
+              advisoryId: `MSRC-${cveId}`,
+              ecosystem: productName,
+              packageName: descText || "Vendor Remediation",
+              fixedVersion: fixedText,
+            });
+          }
+        }
+        continue;
+      }
 
       const supersededBy = extractKbId(typeof rem.Supercedence === "string" ? rem.Supercedence : undefined);
       const restartVal = (rem.RestartRequired as { Value?: string } | undefined)?.Value ?? "";
@@ -145,7 +170,7 @@ export function parseMsrcCvrfDocument(doc: Record<string, unknown>, releaseDate:
     }
   }
 
-  return { cves, kbs: Array.from(kbMap.values()), mappings };
+  return { cves, kbs: Array.from(kbMap.values()), mappings, advisoryMappings };
 }
 
 const MONTH_NAMES: Record<string, string> = {
@@ -205,7 +230,24 @@ export function extractPatchTuesdaySummary(
       const descVal = (rem.Description as { Value?: string } | undefined)?.Value;
       const urlVal = typeof rem.URL === "string" ? rem.URL : undefined;
       const kbId = extractKbId(descVal) || extractKbId(urlVal);
-      if (!kbId) continue;
+      if (!kbId) {
+        const descText = descVal ? stripHtml(descVal) : "";
+        const fixedText = urlVal ? `${descText ? `${descText} ` : ""}${urlVal}`.trim() : descText || null;
+        if (descText || urlVal) {
+          const pIds = (rem.ProductID as string[] | undefined) ?? [];
+          const targets = pIds.length > 0 ? pIds.map((pid) => productMap.get(pid) ?? pid) : ["Microsoft Product"];
+          for (const productName of targets.slice(0, 10)) {
+            advisoryMappings.push({
+              cveId,
+              advisoryId: `MSRC-${cveId}`,
+              ecosystem: productName,
+              packageName: descText || "Vendor Remediation",
+              fixedVersion: fixedText,
+            });
+          }
+        }
+        continue;
+      }
       let set = kbCveMap.get(kbId);
       if (!set) {
         set = new Set<string>();
@@ -349,6 +391,19 @@ export async function syncMsrcRecentUpdates(months = 2): Promise<{ bulletins: nu
       `INSERT INTO cve_kb_map (cve_id, kb_id, product_name, os_family) VALUES`,
       mappingRows,
       `ON CONFLICT(cve_id, kb_id, product_name) DO NOTHING`
+    );
+
+    const advMapRows = parsed.advisoryMappings.map((a) => [
+      a.cveId,
+      a.advisoryId,
+      a.ecosystem,
+      a.packageName,
+      a.fixedVersion,
+    ]);
+    await executeBatch(
+      `INSERT INTO cve_advisory_map (cve_id, advisory_id, ecosystem, package_name, fixed_version) VALUES`,
+      advMapRows,
+      `ON CONFLICT(cve_id, advisory_id, ecosystem, package_name) DO UPDATE SET fixed_version = excluded.fixed_version`
     );
 
     totalCves += parsed.cves.length;

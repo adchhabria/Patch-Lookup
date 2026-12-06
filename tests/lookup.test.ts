@@ -223,4 +223,52 @@ describe("Patch Lookup core engine", () => {
     assert.ok(card?.steps[0]?.advisorySummary);
     assert.ok((card?.steps[0]?.summaryPoints?.length ?? 0) >= 3);
   });
+
+  it("captures non-KB MSRC remediations (e.g., Microsoft 365 Apps) into Step 2 and Sysadmin mode", async () => {
+    const m365Doc = {
+      ProductTree: {
+        FullProductName: [
+          { ProductID: "O365", Value: "Microsoft 365 Apps for Enterprise for 32-bit Systems" },
+        ],
+      },
+      Vulnerability: [
+        {
+          CVE: "CVE-2026-9999",
+          Title: { Value: "Microsoft Office Remote Code Execution Vulnerability" },
+          Notes: [{ Type: 1, Value: "Office RCE." }],
+          CVSSScoreSets: [{ BaseScore: 8.4 }],
+          Remediations: [
+            {
+              Description: { Value: "Download Security Update for Microsoft 365 Apps for Enterprise for 32-bit Systems" },
+              URL: "https://aka.ms/OfficeSecurityReleases",
+              ProductID: ["O365"],
+            },
+          ],
+        },
+      ],
+    };
+
+    const parsed = parseMsrcCvrfDocument(m365Doc, "2026-11-10T08:00:00Z");
+    assert.equal(parsed.advisoryMappings.length, 1);
+
+    await execute(
+      `INSERT INTO cves (cve_id, title, description, cvss_score, severity, is_kev, advisory_url, platform_type, source, updated_at)
+       VALUES ('CVE-2026-9999', 'Microsoft Office Remote Code Execution Vulnerability', 'Office RCE.', 8.4, 'HIGH', 0, 'https://aka.ms/OfficeSecurityReleases', 'windows', 'msrc', '2026-11-10T00:00:00Z')`
+    );
+    for (const a of parsed.advisoryMappings) {
+      await execute(
+        `INSERT INTO cve_advisory_map (cve_id, advisory_id, ecosystem, package_name, fixed_version)
+         VALUES (?, ?, ?, ?, ?)`,
+        [a.cveId, a.advisoryId, a.ecosystem, a.packageName, a.fixedVersion]
+      );
+    }
+
+    const card = await lookupRemediation("CVE-2026-9999");
+    assert.ok(card);
+    assert.match(
+      card.steps[1]?.instruction ?? "",
+      /Microsoft 365 Apps for Enterprise for 32-bit Systems > Download Security Update.*aka\.ms\/OfficeSecurityReleases/
+    );
+    assert.match(card.sysadmin.installCommand, /OfficeC2RClient\.exe/);
+  });
 });

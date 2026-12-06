@@ -53,24 +53,27 @@ export async function simplifyWithGemini(
 }
 
 /**
- * Distills verified vendor facts + optional vendor advisory page excerpt into a concise Step 1 summary.
+ * Distills verified vendor facts + optional vendor advisory page excerpt into a concise Step 1 summary
+ * and an optional concrete Step 2 remediation/configuration action.
  */
 export async function summarizeVendorAdvisory(
   verifiedFacts: Record<string, unknown>,
   vendorPageExcerpt: string | null,
   fallbackSummary: string
-): Promise<string> {
+): Promise<{ summary: string; step2Action: string | null }> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    return fallbackSummary;
+    return { summary: fallbackSummary, step2Action: null };
   }
 
   const prompt = [
     "You are summarizing a security vendor advisory page so a user does not have to click the external link unless they want deep technical details.",
-    "Write 2 to 3 crisp, plain-English sentences covering: (1) what product/OS is affected, (2) the exact fix, KB, or workaround, and (3) why it matters (severity/exploitation).",
+    "Return ONLY valid JSON with two string fields: {\"summary\": \"...\", \"step2Action\": \"...\"}.",
+    "- summary: 2 to 3 crisp sentences covering what is affected, the exact fix/workaround, and severity/exploitation.",
+    "- step2Action: 1 concrete actionable instruction for Step 2 (e.g., exact product > download/patch URL, exact configuration/registry setting to change, or exact package version to install).",
     "STRICT RULES:",
     "- Never invent or alter KB numbers, CVE IDs, version numbers, or URLs.",
-    "- Base your summary strictly on VERIFIED_FACTS and VENDOR_PAGE_EXCERPT.",
+    "- Base your output strictly on VERIFIED_FACTS and VENDOR_PAGE_EXCERPT.",
     "",
     `VERIFIED_FACTS: ${JSON.stringify(verifiedFacts)}`,
     vendorPageExcerpt ? `VENDOR_PAGE_EXCERPT: ${vendorPageExcerpt}` : "",
@@ -87,16 +90,30 @@ export async function summarizeVendorAdvisory(
         signal: AbortSignal.timeout(5000),
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.1, maxOutputTokens: 220 },
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 280,
+            responseMimeType: "application/json",
+          },
         }),
       }
     );
-    if (!res.ok) return fallbackSummary;
+    if (!res.ok) return { summary: fallbackSummary, step2Action: null };
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
-    return json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || fallbackSummary;
+    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!raw) return { summary: fallbackSummary, step2Action: null };
+    try {
+      const parsed = JSON.parse(raw) as { summary?: string; step2Action?: string };
+      return {
+        summary: parsed.summary?.trim() || fallbackSummary,
+        step2Action: parsed.step2Action?.trim() || null,
+      };
+    } catch {
+      return { summary: raw, step2Action: null };
+    }
   } catch {
-    return fallbackSummary;
+    return { summary: fallbackSummary, step2Action: null };
   }
 }

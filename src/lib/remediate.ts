@@ -80,11 +80,66 @@ function buildNetworkSysadminSnippets(cveOrAdvId: string, vendorOrProduct: strin
   };
 }
 
-function buildGenericSysadminSnippets(cveId: string, advisoryUrl: string): SysadminSnippets {
+function formatTargetRemediation(t: AffectedTarget): string {
+  const scope = [t.ecosystem, t.vendor, t.product].filter(Boolean).join(" ").trim();
+  const action = t.fixedVersion || t.packageName || "";
+  if (scope && action && action !== scope) {
+    return `${scope} > ${action}`;
+  }
+  return scope || action || t.advisoryUrl || "";
+}
+
+function buildStep2Instruction(
+  targets: AffectedTarget[],
+  requiredAction: string | null,
+  advisoryUrl: string,
+  geminiStep2Action: string | null
+): string {
+  const formattedTargets = Array.from(
+    new Set(targets.map(formatTargetRemediation).filter(Boolean))
+  ).slice(0, 3);
+
+  if (formattedTargets.length > 0) {
+    return formattedTargets.join(" | ");
+  }
+  if (geminiStep2Action) {
+    return geminiStep2Action;
+  }
+  if (requiredAction) {
+    return requiredAction;
+  }
+  return `Apply the remediation or configuration change from Step 1 (${advisoryUrl}).`;
+}
+
+function buildGenericSysadminSnippets(
+  cveId: string,
+  advisoryUrl: string,
+  platform: PlatformType,
+  step2Action: string,
+  targets: AffectedTarget[]
+): SysadminSnippets {
+  const combined = `${advisoryUrl} ${step2Action} ${targets.map((t) => `${t.ecosystem ?? ""} ${t.product ?? ""}`).join(" ")}`.toLowerCase();
+
+  if (combined.includes("office") || combined.includes("microsoft 365") || combined.includes("officesecurityreleases")) {
+    return {
+      powershellCheck: `Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration" -ErrorAction SilentlyContinue | Select-Object VersionToReport, UpdateChannel`,
+      installCommand: `"$env:CommonProgramFiles\\Microsoft Shared\\ClickToRun\\OfficeC2RClient.exe" /update user displaylevel=false forceappshutdown=true`,
+      intuneDetection: `# Verify updated Office/Microsoft 365 build against ${advisoryUrl}\n# Remediation: ${step2Action}`,
+    };
+  }
+
+  if (platform === "macos") {
+    return {
+      powershellCheck: `# Check macOS / Apple OS version for ${cveId}\nsw_vers`,
+      installCommand: `sudo softwareupdate --install --all`,
+      intuneDetection: `# Verify patched macOS build against ${advisoryUrl}`,
+    };
+  }
+
   return {
-    powershellCheck: `# Review vendor advisory & verify local app/OS version for ${cveId}\nStart-Process "${advisoryUrl}"`,
-    installCommand: `# Apply vendor patch or macOS/OS update:\nsoftwareupdate --list --all`,
-    intuneDetection: `# Verify installed version meets fixed version in: ${advisoryUrl}`,
+    powershellCheck: `# Review Step 1 / vendor advisory for ${cveId}:\n# ${advisoryUrl}`,
+    installCommand: `# Apply remediation / configuration change:\n# ${step2Action}`,
+    intuneDetection: `# Verify target is patched or mitigated per ${advisoryUrl}`,
   };
 }
 
@@ -116,7 +171,7 @@ export async function lookupRemediation(rawQuery: string, osFilter = "all"): Pro
   if (!parsed) return null;
 
   const normalizedOs = osFilter.trim() || "all";
-  const cacheKey = `v2:${parsed.id}:${normalizedOs}`;
+  const cacheKey = `v3:${parsed.id}:${normalizedOs}`;
   const cached = await queryOne<{ payload_json: string }>(
     "SELECT payload_json FROM remediation_cache WHERE cache_key = ?",
     [cacheKey]
@@ -334,7 +389,7 @@ async function buildAdvisorySummaryForStep1(
 
   const fallback = `${rawDescription.slice(0, 260)}${rawDescription.length > 260 ? "..." : ""}${requiredAction ? ` Action: ${requiredAction}` : ""}`;
 
-  const advisorySummary = await summarizeVendorAdvisory(
+  const { summary: advisorySummary, step2Action: geminiStep2 } = await summarizeVendorAdvisory(
     {
       id,
       platform,
@@ -349,13 +404,15 @@ async function buildAdvisorySummaryForStep1(
     fallback
   );
 
+  const step2Instruction = buildStep2Instruction(targets, requiredAction, advisoryUrl, geminiStep2);
+
   const summaryPoints = [
     `Affected: ${affectedLabel}`,
     `Fixed in: ${fixedLabel}`,
     `Severity: ${severity}${isKev ? " • Actively exploited (CISA KEV)" : ""}`,
   ];
 
-  return { advisorySummary, summaryPoints };
+  return { advisorySummary, summaryPoints, step2Instruction };
 }
 
 function buildPlatformSteps(
@@ -364,8 +421,12 @@ function buildPlatformSteps(
   advisoryUrl: string,
   targets: AffectedTarget[],
   requiredAction: string | null,
-  step1Details?: { advisorySummary: string; summaryPoints: string[] }
+  step1Details?: { advisorySummary: string; summaryPoints: string[]; step2Instruction: string }
 ): RemediationStep[] {
+  const step2Text =
+    step1Details?.step2Instruction ||
+    buildStep2Instruction(targets, requiredAction, advisoryUrl, null);
+
   if (platform === "linux") {
     const firstPkg = targets.find((t) => t.packageName);
     const pkgLabel = firstPkg?.packageName
@@ -383,7 +444,7 @@ function buildPlatformSteps(
       {
         step: 2,
         title: `Upgrade ${firstPkg?.packageName || "affected package"} via package manager`,
-        instruction: `Run your distribution's package manager update (apt, dnf, or apk) to install the patched package version.`,
+        instruction: step2Text,
       },
       {
         step: 3,
@@ -407,13 +468,13 @@ function buildPlatformSteps(
       },
       {
         step: 2,
-        title: "Download fixed firmware (or apply mitigation)",
-        instruction: `Download the patched firmware image from the vendor portal. If you must wait for a maintenance window, restrict management interfaces (HTTPS/SSH/VPN) via ACLs.`,
+        title: "Apply vendor firmware update or configuration mitigation",
+        instruction: step2Text,
       },
       {
         step: 3,
         title: "Install, reboot & re-scan",
-        instruction: `Stage and install the firmware during your maintenance window, reboot the appliance, and verify with your network scanner.`,
+        instruction: `Stage and install the firmware or configuration change during your maintenance window, reboot if required, and verify with your network scanner.`,
       },
     ];
   }
@@ -422,20 +483,20 @@ function buildPlatformSteps(
     {
       step: 1,
       title: "Open the official vendor advisory",
-      instruction: requiredAction || "Review the affected versions and fixed release listed in the official advisory.",
+      instruction: requiredAction || "Review the affected versions and remediation details listed in the official advisory.",
       advisorySummary: step1Details?.advisorySummary,
       summaryPoints: step1Details?.summaryPoints,
       link: { label: `View Advisory for ${id}`, url: advisoryUrl },
     },
     {
       step: 2,
-      title: "Upgrade to the patched version",
-      instruction: `Update the affected OS, package, or application to the fixed release specified by the vendor.`,
+      title: "Apply the vendor fix or configuration change",
+      instruction: step2Text,
     },
     {
       step: 3,
       title: "Restart affected services & verify",
-      instruction: `Restart the device or service and confirm the installed version is at or above the patched release.`,
+      instruction: `Restart the device or application and confirm the installed version or setting matches the advisory.`,
     },
   ];
 }
@@ -517,7 +578,13 @@ async function buildAdvisoryCard(advisoryId: string, osFilter: string): Promise<
       ? buildLinuxSysadminSnippets(targets, adv.advisory_id)
       : platform === "network"
         ? buildNetworkSysadminSnippets(adv.advisory_id, adv.title, adv.url)
-        : buildGenericSysadminSnippets(adv.advisory_id, adv.url);
+        : buildGenericSysadminSnippets(
+            adv.advisory_id,
+            adv.url,
+            platform,
+            advStep1Details.step2Instruction,
+            targets
+          );
 
   const advTopSeverity = highestSeverity(cveSummaries.map((c) => c.severity));
   const advStep1Details = await buildAdvisorySummaryForStep1(
@@ -722,7 +789,13 @@ async function buildCveCard(cveId: string, osFilter: string): Promise<Remediatio
       ? buildLinuxSysadminSnippets(targets, cveId)
       : platform === "network"
         ? buildNetworkSysadminSnippets(cveId, `${cve.vendor ?? ""} ${cve.product ?? ""}`, advisoryUrl)
-        : buildGenericSysadminSnippets(cveId, advisoryUrl);
+        : buildGenericSysadminSnippets(
+            cveId,
+            advisoryUrl,
+            platform,
+            cveStep1Details?.step2Instruction || buildStep2Instruction(targets, cve.required_action, advisoryUrl, null),
+            targets
+          );
 
   const sources = [cve.source.toUpperCase()];
   if (cve.is_kev === 1 && !sources.includes("CISA-KEV")) sources.push("CISA KEV");
