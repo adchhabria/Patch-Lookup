@@ -59,6 +59,8 @@ export interface RemediationStep {
   step: number;
   title: string;
   instruction: string;
+  advisorySummary?: string;
+  summaryPoints?: string[];
   link?: { label: string; url: string };
 }
 

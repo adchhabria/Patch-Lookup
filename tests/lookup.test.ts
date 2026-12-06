@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execute, resetDbForTests } from "../src/lib/db.ts";
+import { isSafeAdvisoryUrl } from "../src/lib/feeds/advisoryExcerpt.ts";
 import { parseNvdCvePayload, parseOsvPayload } from "../src/lib/feeds/enrich.ts";
 import { extractPatchTuesdaySummary, parseMsrcCvrfDocument } from "../src/lib/feeds/msrc.ts";
 import { lookupBatch, lookupRemediation, parseLookupQuery } from "../src/lib/remediate.ts";
@@ -209,5 +210,17 @@ describe("Patch Lookup core engine", () => {
     assert.equal(summary.criticalCount, 1);
     assert.equal(summary.topKbId, "KB5125484");
     assert.deepEqual(summary.zeroDayCves, ["CVE-2026-1001"]);
+  });
+
+  it("enforces SSRF guards on advisory URLs and populates Step 1 summary", async () => {
+    assert.equal(isSafeAdvisoryUrl("https://ubuntu.com/security/notices/USN-6949-1"), true);
+    assert.equal(isSafeAdvisoryUrl("http://ubuntu.com/security"), false);
+    assert.equal(isSafeAdvisoryUrl("https://127.0.0.1/admin"), false);
+    assert.equal(isSafeAdvisoryUrl("https://169.254.169.254/latest/meta-data"), false);
+    assert.equal(isSafeAdvisoryUrl("https://localhost:3000"), false);
+
+    const card = await lookupRemediation("KB5041585");
+    assert.ok(card?.steps[0]?.advisorySummary);
+    assert.ok((card?.steps[0]?.summaryPoints?.length ?? 0) >= 3);
   });
 });

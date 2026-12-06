@@ -500,6 +500,26 @@ export default function HomePage() {
                   <div className="flex-1">
                     <div className="font-medium text-white">{s.title}</div>
                     <p className="mt-1 text-sm text-slate-400">{s.instruction}</p>
+                    {(s.advisorySummary || (s.summaryPoints && s.summaryPoints.length > 0)) && (
+                      <div className="mt-3 rounded-lg border border-slate-800 bg-[#121826] p-3 text-xs">
+                        <div className="mb-1.5 font-semibold uppercase tracking-wider text-emerald-400">
+                          Vendor Advisory Summary
+                        </div>
+                        {s.advisorySummary && (
+                          <p className="leading-relaxed text-slate-200">{s.advisorySummary}</p>
+                        )}
+                        {s.summaryPoints && s.summaryPoints.length > 0 && (
+                          <ul className="mt-2 space-y-1 border-t border-slate-800/80 pt-2 text-slate-300">
+                            {s.summaryPoints.map((pt, idx) => (
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <span className="text-emerald-400">•</span>
+                                <span>{pt}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                     {s.link && (
                       <a
                         href={s.link.url}

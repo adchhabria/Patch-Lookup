@@ -1,7 +1,8 @@
 import { execute, queryAll, queryOne } from "./db.ts";
+import { fetchAdvisoryExcerpt } from "./feeds/advisoryExcerpt.ts";
 import { classifyPlatform } from "./feeds/classify.ts";
 import { enrichAdvisoryFromExternalFeeds, enrichCveFromExternalFeeds } from "./feeds/enrich.ts";
-import { simplifyWithGemini } from "./gemini.ts";
+import { simplifyWithGemini, summarizeVendorAdvisory } from "./gemini.ts";
 import type {
   AdvisoryRecord,
   AffectedTarget,
@@ -115,7 +116,7 @@ export async function lookupRemediation(rawQuery: string, osFilter = "all"): Pro
   if (!parsed) return null;
 
   const normalizedOs = osFilter.trim() || "all";
-  const cacheKey = `${parsed.id}:${normalizedOs}`;
+  const cacheKey = `v2:${parsed.id}:${normalizedOs}`;
   const cached = await queryOne<{ payload_json: string }>(
     "SELECT payload_json FROM remediation_cache WHERE cache_key = ?",
     [cacheKey]
@@ -270,6 +271,16 @@ async function buildKbCard(kbId: string, osFilter: string): Promise<RemediationC
         step: 1,
         title: `Download ${targetKb} from Microsoft Update Catalog`,
         instruction: `Open the official Microsoft Update Catalog link and download the package matching your Windows version and architecture (x64 or ARM64).`,
+        advisorySummary:
+          cveList.length > 0
+            ? `${targetKb} is a Microsoft cumulative security update resolving ${cveList.length} ${cveList.length === 1 ? "vulnerability" : "vulnerabilities"}${kevCount > 0 ? ` (${kevCount} actively exploited)` : ""}.`
+            : `Download ${targetKb} directly from the official Microsoft Update Catalog for your Windows build and CPU architecture.`,
+        summaryPoints: [
+          `Patch ID: ${targetKb}${latestKbId !== kbId ? ` (supersedes ${kbId})` : ""}`,
+          `Affected OS: ${osList.length > 0 ? osList.join(", ") : "Windows / Windows Server"}`,
+          `Scope: ${cveList.length} CVEs${kevCount > 0 ? ` • ${kevCount} CISA KEV` : ""}${topSeverity !== "UNKNOWN" ? ` • Max severity ${topSeverity}` : ""}`,
+          `Reboot: ${rebootRequired ? "Required after installation" : "Check installer prompt"}`,
+        ],
         link: { label: `Open Microsoft Update Catalog (${targetKb})`, url: targetCatalogUrl },
       },
       {
@@ -294,12 +305,66 @@ async function buildKbCard(kbId: string, osFilter: string): Promise<RemediationC
   };
 }
 
+async function buildAdvisorySummaryForStep1(
+  platform: PlatformType,
+  id: string,
+  advisoryUrl: string,
+  targets: AffectedTarget[],
+  requiredAction: string | null,
+  rawDescription: string,
+  severity: string,
+  isKev: boolean
+): Promise<{ advisorySummary: string; summaryPoints: string[] }> {
+  const excerpt = advisoryUrl.includes("catalog.update.microsoft.com")
+    ? null
+    : await fetchAdvisoryExcerpt(advisoryUrl);
+
+  const affectedLabel =
+    targets.length > 0
+      ? targets
+          .slice(0, 3)
+          .map((t) => `${t.ecosystem || t.vendor || ""} ${t.packageName || t.product || ""}`.trim())
+          .filter(Boolean)
+          .join(", ")
+      : "See vendor advisory";
+
+  const fixedLabel =
+    targets.find((t) => t.fixedVersion)?.fixedVersion ||
+    (requiredAction ? requiredAction : "Latest patched release in vendor advisory");
+
+  const fallback = `${rawDescription.slice(0, 260)}${rawDescription.length > 260 ? "..." : ""}${requiredAction ? ` Action: ${requiredAction}` : ""}`;
+
+  const advisorySummary = await summarizeVendorAdvisory(
+    {
+      id,
+      platform,
+      severity,
+      activelyExploited: isKev,
+      affected: affectedLabel,
+      fixedIn: fixedLabel,
+      requiredAction,
+      description: rawDescription.slice(0, 450),
+    },
+    excerpt,
+    fallback
+  );
+
+  const summaryPoints = [
+    `Affected: ${affectedLabel}`,
+    `Fixed in: ${fixedLabel}`,
+    `Severity: ${severity}${isKev ? " • Actively exploited (CISA KEV)" : ""}`,
+  ];
+
+  return { advisorySummary, summaryPoints };
+}
+
 function buildPlatformSteps(
   platform: PlatformType,
   id: string,
   advisoryUrl: string,
   targets: AffectedTarget[],
-  requiredAction: string | null
+  requiredAction: string | null,
+  step1Details?: { advisorySummary: string; summaryPoints: string[] }
 ): RemediationStep[] {
   if (platform === "linux") {
     const firstPkg = targets.find((t) => t.packageName);
@@ -311,6 +376,8 @@ function buildPlatformSteps(
         step: 1,
         title: "Review Linux distro advisory",
         instruction: `Check the fixed package version for your distribution (${pkgLabel}).`,
+        advisorySummary: step1Details?.advisorySummary,
+        summaryPoints: step1Details?.summaryPoints,
         link: { label: `View Advisory (${id})`, url: advisoryUrl },
       },
       {
@@ -334,6 +401,8 @@ function buildPlatformSteps(
         instruction: requiredAction
           ? `${requiredAction} Check your device's current OS/firmware version against the vendor PSIRT.`
           : `Connect to the device CLI and check your running firmware/OS version against the vendor security advisory.`,
+        advisorySummary: step1Details?.advisorySummary,
+        summaryPoints: step1Details?.summaryPoints,
         link: { label: `Open Vendor PSIRT (${id})`, url: advisoryUrl },
       },
       {
@@ -354,6 +423,8 @@ function buildPlatformSteps(
       step: 1,
       title: "Open the official vendor advisory",
       instruction: requiredAction || "Review the affected versions and fixed release listed in the official advisory.",
+      advisorySummary: step1Details?.advisorySummary,
+      summaryPoints: step1Details?.summaryPoints,
       link: { label: `View Advisory for ${id}`, url: advisoryUrl },
     },
     {
@@ -448,6 +519,18 @@ async function buildAdvisoryCard(advisoryId: string, osFilter: string): Promise<
         ? buildNetworkSysadminSnippets(adv.advisory_id, adv.title, adv.url)
         : buildGenericSysadminSnippets(adv.advisory_id, adv.url);
 
+  const advTopSeverity = highestSeverity(cveSummaries.map((c) => c.severity));
+  const advStep1Details = await buildAdvisorySummaryForStep1(
+    platform,
+    adv.advisory_id,
+    adv.url,
+    targets,
+    null,
+    adv.title,
+    advTopSeverity,
+    kevCount > 0
+  );
+
   return {
     query: adv.advisory_id,
     lookupType: "advisory",
@@ -460,14 +543,14 @@ async function buildAdvisoryCard(advisoryId: string, osFilter: string): Promise<
     impactStats: {
       totalCvesResolved: cveSummaries.length || 1,
       activelyExploitedCount: kevCount,
-      highestSeverity: highestSeverity(cveSummaries.map((c) => c.severity)),
+      highestSeverity: advTopSeverity,
       highestCvss: maxCvss,
       epssScore: null,
       rebootRequired: platform === "network",
     },
     osList,
     primaryCatalogUrl: adv.url,
-    steps: buildPlatformSteps(platform, adv.advisory_id, adv.url, targets, null),
+    steps: buildPlatformSteps(platform, adv.advisory_id, adv.url, targets, null, advStep1Details),
     sysadmin,
     affectedTargets: targets.slice(0, 20),
     mappedCves: cveSummaries,
@@ -593,12 +676,31 @@ async function buildCveCard(cveId: string, osFilter: string): Promise<Remediatio
     deterministicSummary
   );
 
+  const cveStep1Details = primaryKb
+    ? null
+    : await buildAdvisorySummaryForStep1(
+        platform,
+        cveId,
+        advisoryUrl,
+        targets,
+        cve.required_action,
+        cve.description,
+        cve.severity,
+        cve.is_kev === 1
+      );
+
   const steps = primaryKb
     ? [
         {
           step: 1,
           title: `Download ${primaryKb.kbId} from Microsoft Update Catalog`,
           instruction: `Open the Microsoft Update Catalog and download ${primaryKb.kbId} for your affected Windows or Windows Server build.`,
+          advisorySummary: `${primaryKb.kbId} resolves ${cveId} (${cve.severity}${cve.is_kev ? ", actively exploited" : ""}) along with ${Math.max(0, primaryKb.totalCvesResolved - 1)} other vulnerabilities.`,
+          summaryPoints: [
+            `Patch ID: ${primaryKb.kbId}`,
+            `Affected OS: ${osList.length > 0 ? osList.join(", ") : "Windows / Windows Server"}`,
+            `Total CVEs cleared: ${primaryKb.totalCvesResolved}`,
+          ],
           link: { label: `Open Microsoft Update Catalog (${primaryKb.kbId})`, url: primaryKb.catalogUrl },
         },
         {
@@ -612,7 +714,7 @@ async function buildCveCard(cveId: string, osFilter: string): Promise<Remediatio
           instruction: `Reboot the device and confirm ${primaryKb.kbId} is listed in Windows Update history.`,
         },
       ]
-    : buildPlatformSteps(platform, cveId, advisoryUrl, targets, cve.required_action);
+    : buildPlatformSteps(platform, cveId, advisoryUrl, targets, cve.required_action, cveStep1Details ?? undefined);
 
   const sysadmin = primaryKb
     ? buildKbSysadminSnippets(primaryKb.kbId)
